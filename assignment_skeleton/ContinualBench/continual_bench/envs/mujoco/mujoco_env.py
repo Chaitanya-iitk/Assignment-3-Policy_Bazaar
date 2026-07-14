@@ -383,6 +383,28 @@ class MujocoEnv(BaseMujocoEnv):
     def get_body_com(self, body_name):
         return self.data.body(body_name).xpos
 
+    def render(self):
+        if self.render_mode is None:
+            return None
+        
+        camera_id = self.camera_id
+        if camera_id is None and self.camera_name is not None:
+            try:
+                camera_id = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_CAMERA, self.camera_name)
+            except Exception:
+                camera_id = -1
+        if camera_id is None:
+            camera_id = -1
+            
+        if self.render_mode == "rgb_array":
+            if not hasattr(self, "_renderer") or self._renderer is None:
+                self._renderer = mujoco.Renderer(self.model, self.height, self.width)
+            self._renderer.update_scene(self.data, camera=camera_id)
+            return self._renderer.render()
+        elif self.render_mode == "human":
+            # Just do rgb_array or passive viewer if human is needed
+            pass
+
 
 def _assert_task_is_set(func):
     def inner(*args, **kwargs):

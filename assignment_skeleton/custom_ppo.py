@@ -1,6 +1,7 @@
 import torch
 import torch.nn as nn
 import torch.optim as optim
+from gymnasium.wrappers import RecordVideo
 from torch.distributions import Normal
 import numpy as np
 import sys
@@ -203,8 +204,8 @@ class PPOAgent:
         9. Return a dictionary containing the items for pg_loss, v_loss, entropy, and total_loss.
         """
         _, new_logprobs, entropy, new_value = self.actor_critic.get_action_and_value(b_obs, b_actions)
-        
         ratio = torch.exp(new_logprobs - b_logprobs)
+        
         
         b_advantages = (b_advantages - b_advantages.mean()) / (b_advantages.std() + 1e-8)
         
@@ -288,8 +289,15 @@ def train_ppo_example(env, total_timesteps=10000, num_steps=2048, batch_size=64,
     next_done = torch.zeros(num_envs).to(device)
     
     num_updates = total_timesteps // num_steps
+    if hasattr(env, "env"):
+        env.env.num_updates = num_updates
     
     for update in range(1, num_updates + 1):
+        if hasattr(env, "env"):
+            env.env.current_update = update
+            
+        is_visual_update = (update <= 10) or (update > num_updates - 10)
+        
         for step in range(num_steps):
             obs[step] = next_obs
             dones[step] = next_done
@@ -302,6 +310,17 @@ def train_ppo_example(env, total_timesteps=10000, num_steps=2048, batch_size=64,
             
             action_np = action.cpu().numpy()[0]
             next_obs_np, reward, terminated, truncated, info = env.step(action_np)
+            
+            if is_visual_update:
+                try:
+                    frame = env.render()
+                    if frame is not None:
+                        import cv2
+                        bgr_frame = cv2.cvtColor(frame, cv2.COLOR_RGB2BGR)
+                        cv2.imshow("ContinualBench Simulation", bgr_frame)
+                        cv2.waitKey(1)
+                except Exception:
+                    pass
             
             rewards[step] = torch.tensor(reward).to(device)
             
@@ -360,21 +379,50 @@ def train_ppo_example(env, total_timesteps=10000, num_steps=2048, batch_size=64,
         avg_reward = rewards.mean().item()
         print(f"Update {update}/{num_updates} | Reward: {avg_reward:.3f} | Total Loss: {avg_total_loss:.4f} | PG Loss: {avg_pg_loss:.4f} | V Loss: {avg_v_loss:.4f} | Entropy: {avg_entropy:.4f}")
         
+    try:
+        import cv2
+        cv2.destroyAllWindows()
+    except Exception:
+        pass
+        
     return agent
 
 if __name__ == "__main__":
     print("Testing custom PPO on ContinualBench 'faucet' task...")
     
-    # 1. Initialize ContinualBenchEnv with render_mode='rgb_array' and a seed.
+    # 1. Initialize the raw benchmark environment
     base_env = ContinualBenchEnv(render_mode="rgb_array", seed=42)
     
     # 2. Set the task to 'faucet'
     base_env.set_task("faucet")
     
-    # 3. Wrap the env in ContinualBenchGymnasiumWrapper
-    env = ContinualBenchGymnasiumWrapper(base_env, "faucet")
+    # 3. First, wrap it with the custom gymnasium wrapper
+    # This keeps the environment data clean for the backend
+    gym_wrapped_env = ContinualBenchGymnasiumWrapper(base_env, "faucet")
     
+    # Initialize update tracking variables
+    gym_wrapped_env.current_update = 1
+    gym_wrapped_env.num_updates = 300
+    
+    def video_trigger(episode_id):
+        update = getattr(gym_wrapped_env, "current_update", 1)
+        num_updates = getattr(gym_wrapped_env, "num_updates", 300)
+        return (update <= 10) or (update > num_updates - 10)
+    
+    # === FIX: APPLY RECORDVIDEO TO THE OUTSIDE ===
+    # Now wrap the final product so it records cleanly without interfering
+    #env = RecordVideo(
+        gym_wrapped_env, 
+        video_folder="./door_videos",
+        #episode_trigger=video_trigger)
+    
+    # =============================================
+    base_env = ContinualBenchEnv(render_mode="rgb_array", seed=42)
+    base_env.set_task("faucet")
+    gym_wrapped_env = ContinualBenchGymnasiumWrapper(base_env, "faucet")
+
+    print(gym_wrapped_env.observation_space.shape)
     print("Starting Training...")
-    # UNCOMMENT ONCE IMPLEMENTED:
-    agent = train_ppo_example(env, total_timesteps=4096, num_steps=2048, batch_size=64, n_epochs=4)
+    # Run your CPU-optimized training session
+    #agent = train_ppo_example(env, total_timesteps=614400, num_steps=2048, batch_size=64, n_epochs=4)
     print("Test finished successfully.")
